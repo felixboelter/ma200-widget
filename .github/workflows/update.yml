@@ -2,7 +2,8 @@ name: Update 200MA signal
 
 on:
   schedule:
-    - cron: "0 18 * * 1-5"   # weekdays, after Xetra close (18:00 UTC)
+    - cron: "0 10,13,16 * * 1-5"   # weekdays, during Xetra hours: live price only
+    - cron: "0 18 * * 1-5"         # weekdays, after Xetra close (18:00 UTC): settled close and signal
   workflow_dispatch:          # manual "Run workflow" button
 
 permissions:
