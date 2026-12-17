@@ -24,6 +24,12 @@ Background colour: in a Shape's Paint colour, press the formula button and use
 `$wg("…/h4zj.json", json, ".color")$`.
 Set Global Settings → Update → refresh interval to 1–2 hours (data changes once a day).
 
+## Live price
+The workflow also runs 3 times during Xetra hours (10, 13, 16 UTC). Those runs
+update `price` (with `price_live: true` and `price_time` in Berlin time) but keep
+`close`, `sma200`, `exit_level` and `signal` on the last settled daily close, so an
+intraday dip can't flip the signal. Pushes go out only from the run after the close.
+
 ## Tweaks
 - More tickers: add entries to `TICKERS` (e.g. `"EUNL.DE": "iShares Core MSCI World"`).
 - Buffer: `MA_BUFFER` in the workflow (0 = pure cross, 0.02 = exit 2 % below SMA).

@@ -6,11 +6,16 @@ Signal logic (with hysteresis to cut whipsaws):
   OUT  when the daily close falls below SMA200 * (1 - BUFFER)
   IN   when the daily close rises back above SMA200
 Optionally sends a push via ntfy.sh when the signal flips on the latest close.
+
+The workflow also runs during Xetra trading hours. Those runs report the live
+price in "price", but the signal, SMA/EMA and exit level stay on the last
+settled daily close, so an intraday dip can't flip the signal or fire a push.
 """
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 import yfinance as yf
@@ -23,9 +28,18 @@ BUFFER = float(os.getenv("MA_BUFFER", "0.02"))  # 2 % below SMA to exit
 WINDOW = 200
 OUT_DIR = Path("docs")
 NTFY_TOPIC = os.getenv("NTFY_TOPIC")  # set as a repo secret to enable pushes
+BERLIN = ZoneInfo("Europe/Berlin")
+SETTLED_AFTER = time(17, 35)  # Xetra closes 17:30 Berlin time
+
+
+def session_running(now: datetime) -> bool:
+    """True on a weekday before today's Xetra close has settled."""
+    local = now.astimezone(BERLIN)
+    return local.weekday() < 5 and local.time() < SETTLED_AFTER
 
 
 def compute(symbol: str, name: str) -> dict:
+    now = datetime.now(timezone.utc)
     ticker = yf.Ticker(symbol)
     df = ticker.history(period="3y", auto_adjust=True)
     close = df["Close"]
@@ -37,6 +51,12 @@ def compute(symbol: str, name: str) -> dict:
         if len(intraday) and intraday.index[-1].date() == close.index[-1].date():
             close.iloc[-1] = float(intraday.iloc[-1])
     close = close.dropna()
+    # During the session today's row is a live price, not a close: report it as
+    # "price" and keep it out of the signal and the averages.
+    live = None
+    if len(close) and session_running(now) and close.index[-1].date() == now.astimezone(BERLIN).date():
+        live = float(close.iloc[-1])
+        close = close.iloc[:-1]
     if len(close) < WINDOW + 1:
         raise RuntimeError(f"{symbol}: only {len(close)} closes, need {WINDOW + 1}")
 
@@ -68,6 +88,10 @@ def compute(symbol: str, name: str) -> dict:
         "name": name,
         "date": close.index[-1].strftime("%Y-%m-%d"),
         "close": round(float(last_close), 3),
+        # Latest price: live during Xetra hours, else the settled close
+        "price": round(live if live is not None else float(last_close), 3),
+        "price_live": live is not None,
+        "price_time": now.astimezone(BERLIN).strftime("%Y-%m-%d %H:%M") if live is not None else close.index[-1].strftime("%Y-%m-%d"),
         "sma200": round(float(last_sma), 3),
         "ema200": round(float(last_ema), 3),
         "dist_sma_pct": round(float((last_close / last_sma - 1) * 100), 2),
@@ -94,7 +118,9 @@ def compute(symbol: str, name: str) -> dict:
 
 
 def notify(d: dict) -> None:
-    if not NTFY_TOPIC or not d["flipped_today"]:
+    # Only the run after the close may push: the intraday runs of the next day
+    # still see the same flip on the last settled close.
+    if not NTFY_TOPIC or not d["flipped_today"] or session_running(datetime.now(timezone.utc)):
         return
     msg = (f"{d['name']}: signal now {d['signal']} "
            f"(close {d['close']}, SMA200 {d['sma200']}, {d['dist_sma_pct']:+.2f}%)")
